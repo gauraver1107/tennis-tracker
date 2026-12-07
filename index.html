@@ -27,12 +27,6 @@
 <main>
 
   <section id="panel-dashboard" class="panel">
-    <div id="ai-ticker-wrap" class="ticker-wrap hidden">
-      <div class="ticker-track">
-        <div class="ticker-content" id="ai-ticker"></div>
-      </div>
-      <button id="ticker-refresh" class="ticker-refresh" title="Generate new messages">↺</button>
-    </div>
     <div class="controls-row">
       <label>View</label>
       <select id="filter-weekend"></select>
@@ -167,6 +161,18 @@
 
 </main>
 
+<div id="group-modal" class="modal hidden">
+  <div class="modal-content">
+    <h3>🎾 Enter group password</h3>
+    <p>Ask the group admin for the password. You only need to enter it once on this phone.</p>
+    <input type="password" id="group-pw" autocomplete="current-password" placeholder="Group password">
+    <div id="group-error" class="error hidden"></div>
+    <div class="modal-actions" style="margin-top:12px">
+      <button id="group-unlock" class="btn-primary">Unlock</button>
+    </div>
+  </div>
+</div>
+
 <div id="share-modal" class="modal hidden">
   <div class="modal-content">
     <h3>Match saved! 🎾</h3>
@@ -194,7 +200,7 @@
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
-<script type="module" src="app.js?v=14"></script>
+<script type="module" src="app.js?v=16"></script>
 
 </body>
 </html>

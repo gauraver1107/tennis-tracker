@@ -65,7 +65,9 @@ Firebase is Google's free service that will store your match data. The free tier
    service cloud.firestore {
      match /databases/{database}/documents {
        match /tennis/{docId} {
-         allow read, write: if true;
+         // Only the private group doc (name derived from the group password) can be
+         // read or updated. No listing, deleting, or creating new docs.
+         allow get, update: if docId.matches('g_[0-9a-f]{64}');
        }
      }
    }
@@ -73,7 +75,7 @@ Firebase is Google's free service that will store your match data. The free tier
 
 3. Click **Publish**
 
-> **Security note:** These rules let anyone who knows your URL read/write your match data. Since only your 5 friends will have the URL, this is fine for a private tracker. If you ever want to lock it down, I can show you how to add a password later.
+> **Group password:** the app asks for a group password once per phone. The data lives in a Firestore doc whose name is derived from that password, so people with only the URL can't read or change it. **First-time setup:** publish the old open rules (`allow read, write: if true;`), open the app and enter the group password you chose; the app copies the data into the private doc. Then publish the rules above right away and share the password with the group.
 
 ---
 
