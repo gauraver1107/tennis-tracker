@@ -2,7 +2,7 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
 console.log('NJ Tennis Tracker — v14-partners-season');
 import {
-  getFirestore, doc, setDoc, onSnapshot
+  getFirestore, doc, getDoc, setDoc, onSnapshot
 } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
 import {
   getStorage, ref as storageRef, uploadBytes, getDownloadURL, deleteObject
@@ -20,7 +20,12 @@ import('./indoor-court.js')
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 const storage = getStorage(app);
-const DOC_REF = doc(db, 'tennis', 'shared');
+// Group data lives at tennis/g_<sha256(group password)>. Only people who know the
+// password can derive the document name; Firestore rules (see README) block the
+// old open tennis/shared doc, listing, deleting, and creating new docs.
+const LEGACY_DOC_REF = doc(db, 'tennis', 'shared');
+const GROUP_PW_STORE = 'tennis_group_pw';
+let DOC_REF = null;
 
 const DEFAULT_PLAYERS = ['Gaurav','Manuj','Manish','Vivek','Chirag','Gaurang','Manjeet','Shreyansh'];
 const ELO_START = 1200;
@@ -72,6 +77,7 @@ function setStatus(text, cls) {
   el.className = 'status ' + (cls || '');
 }
 
+function startSync() {
 onSnapshot(DOC_REF, (snap) => {
   if (snap.exists()) {
     const data = snap.data();
@@ -116,6 +122,65 @@ onSnapshot(DOC_REF, (snap) => {
   console.error('Sync error:', err);
   setStatus('Offline', 'offline');
 });
+}
+
+async function groupDocRef(password) {
+  const norm = password.trim().toLowerCase();
+  const bytes = new TextEncoder().encode('nj-tennis:' + norm);
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  const hex = [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('');
+  return doc(db, 'tennis', 'g_' + hex);
+}
+
+// Returns true if the password opens the group. The first unlock copies the
+// old open tennis/shared doc into the private doc (one-time migration).
+async function unlockGroup(password) {
+  const ref = await groupDocRef(password);
+  let snap;
+  try { snap = await getDoc(ref); } catch (e) { console.warn('Group lookup failed:', e.code || e); return false; }
+  if (!snap.exists()) {
+    let legacy;
+    try { legacy = await getDoc(LEGACY_DOC_REF); } catch (e) { return false; } // locked by rules → wrong password
+    if (!legacy.exists() || !(legacy.data().matches || []).length) return false;
+    await setDoc(ref, legacy.data());
+    console.log('Migrated tennis/shared into the private group doc');
+  }
+  DOC_REF = ref;
+  return true;
+}
+
+function setupGroupLogin() {
+  const modal = document.getElementById('group-modal');
+  const input = document.getElementById('group-pw');
+  const err = document.getElementById('group-error');
+  const btn = document.getElementById('group-unlock');
+  const tryUnlock = async (pw, fromStore) => {
+    if (!pw || !pw.trim()) return false;
+    btn.disabled = true; btn.textContent = 'Checking…';
+    setStatus('Unlocking…', '');
+    const ok = await unlockGroup(pw).catch(() => false);
+    btn.disabled = false; btn.textContent = 'Unlock';
+    if (ok) {
+      try { localStorage.setItem(GROUP_PW_STORE, pw); } catch (e) { /* ignore */ }
+      modal.classList.add('hidden');
+      startSync();
+      return true;
+    }
+    if (fromStore) { try { localStorage.removeItem(GROUP_PW_STORE); } catch (e) { /* ignore */ } }
+    setStatus('Locked', 'offline');
+    err.textContent = 'Wrong group password — ask the group admin.';
+    err.classList.toggle('hidden', fromStore);
+    modal.classList.remove('hidden');
+    input.focus();
+    return false;
+  };
+  btn.addEventListener('click', () => tryUnlock(input.value, false));
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') tryUnlock(input.value, false); });
+  let saved = '';
+  try { saved = localStorage.getItem(GROUP_PW_STORE) || ''; } catch (e) { /* ignore */ }
+  if (saved) tryUnlock(saved, true);
+  else { setStatus('Locked', 'offline'); modal.classList.remove('hidden'); }
+}
 
 async function saveState() {
   if (isSyncing) return;
@@ -2945,6 +3010,7 @@ function renderAll() {
   renderPhotosPanel();
 }
 
+setupGroupLogin();
 setupTabs();
 setupShareModal();
 setupVoiceEntry();
