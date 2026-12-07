@@ -63,8 +63,6 @@ let currentFilter = 'season:' + getCurrentSeason().id;
 let currentSeasonId = getCurrentSeason().id;
 let isSyncing = false;
 let weatherCache = { data: null, fetchedAt: 0, location: null };
-let tickerCache = { messages: [], date: '', filter: '' };
-let tickerGenerated = false;
 let lastKnownMatchCount = 0; // safety guard — tracks highest match count seen
 let firebaseLoaded = false;  // safety guard — no saves allowed until first sync arrives
 
@@ -113,10 +111,6 @@ onSnapshot(DOC_REF, (snap) => {
   });
   firebaseLoaded = true; // first sync complete — saves are now allowed
   setStatus('Synced', 'online');
-  if (!tickerGenerated && state.matches.length > 0) {
-    tickerGenerated = true;
-    generateTicker();
-  }
   renderAll();
 }, (err) => {
   console.error('Sync error:', err);
@@ -1618,10 +1612,6 @@ function saveMatch() {
   renderSetsInputs();
   updateSittingOut();
   openShareModal(match);
-  // Regenerate ticker with new match data after a short delay
-  tickerCache = { messages: [], date: '', filter: '' };
-  tickerGenerated = false;
-  setTimeout(() => generateTicker(true), 500);
 }
 
 function showErr(el, msg) { el.textContent = msg; el.classList.remove('hidden'); }
@@ -2939,231 +2929,6 @@ async function deletePhoto(id) {
   await saveState();
 }
 
-// ── AI Ticker ──────────────────────────────────────────────────────────────
-
-function buildTickerContext() {
-  const today = new Date().toISOString().slice(0, 10);
-  const allMatches = sortedMatches(); // all matches regardless of filter
-  const todayMatches = allMatches.filter(m => m.date === today);
-
-  // Compute ELO and stats directly from all matches
-  const eloData = computeElo();
-  const playerStats = {};
-  state.players.forEach(p => {
-    playerStats[p] = { wins: 0, losses: 0, matches: 0 };
-  });
-  allMatches.forEach(m => {
-    const aWin = m.winner === 'A';
-    m.teamA.forEach(p => {
-      if (!playerStats[p]) return;
-      playerStats[p].matches++;
-      aWin ? playerStats[p].wins++ : playerStats[p].losses++;
-    });
-    m.teamB.forEach(p => {
-      if (!playerStats[p]) return;
-      playerStats[p].matches++;
-      aWin ? playerStats[p].losses++ : playerStats[p].wins++;
-    });
-  });
-
-  // Today's star
-  const todayStats = {};
-  state.players.forEach(p => { todayStats[p] = { w: 0, l: 0 }; });
-  todayMatches.forEach(m => {
-    const aWin = m.winner === 'A';
-    m.teamA.forEach(p => { if (todayStats[p]) aWin ? todayStats[p].w++ : todayStats[p].l++; });
-    m.teamB.forEach(p => { if (todayStats[p]) aWin ? todayStats[p].l++ : todayStats[p].w++; });
-  });
-  const todayStar = state.players
-    .filter(p => todayStats[p].w > 0)
-    .sort((a, b) => todayStats[b].w - todayStats[a].w)[0] || null;
-
-  const eloLeader = viewStandings().ranked[0]
-    || [...state.players].sort((a, b) => (eloData.current[b] || 1200) - (eloData.current[a] || 1200))[0];
-
-  const mostLosses = [...state.players]
-    .filter(p => playerStats[p].matches > 0)
-    .sort((a, b) => playerStats[b].losses - playerStats[a].losses)[0];
-
-  const biggestUpset = allMatches.reduce((best, m) => {
-    const teamAvg = (team) => team.reduce((s, p) => s + (eloData.current[p] || 1200), 0) / team.length;
-    const eloA = teamAvg(m.teamA), eloB = teamAvg(m.teamB);
-    const gap = m.winner === 'A' ? eloB - eloA : eloA - eloB;
-    return gap > (best?.gap || 0) ? { match: m, gap } : best;
-  }, null);
-
-  // Power-ranking extras for richer commentary
-  const king = computeKingOfCourt(allMatches);
-  const milestones = [];
-  state.players.forEach(p => {
-    if (playerStats[p].matches === 0) return;
-    const w = playerStats[p].wins;
-    if (w >= 10) {
-      const next = Math.ceil((w + 1) / 25) * 25;
-      if (next - w <= 2) milestones.push(`${p} is ${next - w} win${next - w === 1 ? '' : 's'} from ${next} career wins`);
-    }
-  });
-  // Rank movers use the same view-scoped, ramp-consistent standings as the power rankings
-  const viewMatches = filteredMatches();
-  const rankMovers = [];
-  if (viewMatches.length) {
-    const rampOn = !isSingleDayView();
-    const lastDate = viewMatches[viewMatches.length - 1].date;
-    const nowSt = standingsFor(viewMatches, rampOn);
-    const prevSt = standingsFor(viewMatches.filter(m => m.date !== lastDate), rampOn);
-    nowSt.order.forEach((p, i) => {
-      const pi = prevSt.order.indexOf(p);
-      if (pi >= 0 && pi - i !== 0) rankMovers.push(`${p} ${pi - i > 0 ? 'climbed' : 'dropped'} ${Math.abs(pi - i)} spot${Math.abs(pi - i) === 1 ? '' : 's'} to #${i + 1}`);
-    });
-  }
-
-  return {
-    king: king ? king.king : null,
-    kingWeekends: king ? king.weekends : 0,
-    milestones,
-    rankMovers,
-    todayStar,
-    todayMatches: todayMatches.length,
-    todayScores: todayMatches.map(m => {
-      const aWin = m.winner === 'A';
-      return `${m.teamA.join('&')} ${aWin ? 'beat' : 'lost to'} ${m.teamB.join('&')} ${m.sets.map(s => `${s.a}-${s.b}`).join(',')}`;
-    }),
-    eloLeader,
-    eloLeaderRating: eloData.current[eloLeader] || 1200,
-    mostLosses,
-    mostLossesCount: mostLosses ? playerStats[mostLosses].losses : 0,
-    biggestUpsetWinners: biggestUpset ? (biggestUpset.match.winner === 'A' ? biggestUpset.match.teamA : biggestUpset.match.teamB) : null,
-    biggestUpsetScore: biggestUpset ? biggestUpset.match.sets.map(s => `${s.a}-${s.b}`).join(',') : null,
-    totalMatches: allMatches.length,
-    players: state.players,
-    winRates: state.players.map(p => ({
-      name: p,
-      wins: playerStats[p].wins,
-      losses: playerStats[p].losses,
-      elo: eloData.current[p] || 1200
-    }))
-  };
-}
-
-async function generateTicker(force = false) {
-  const today = new Date().toISOString().slice(0, 10);
-  const allMatches = sortedMatches();
-
-  if (allMatches.length === 0) { hideTickerWrap(); return; }
-
-  // Use cache if same day, same filter, not forced
-  if (!force && tickerCache.messages.length > 0 &&
-      tickerCache.date === today && tickerCache.filter === currentFilter) {
-    renderTickerMessages(tickerCache.messages);
-    return;
-  }
-
-  showTickerLoading();
-
-  const ctx = buildTickerContext();
-
-  const prompt = `You are an uplifting, motivational sports commentator for a weekend doubles tennis group. Generate EXACTLY 3 ticker messages based on actual player performance. Messages 1 and 2 in English, Message 3 in Devanagari Hindi Haryanvi.
-
-Player stats:
-${ctx.winRates.filter(p => p.wins + p.losses > 0).map(p => `${p.name}: ${p.wins}W-${p.losses}L, ELO ${p.elo}`).join(', ')}
-
-Today (${ctx.todayMatches} matches): ${ctx.todayScores.join(' | ') || 'none today yet'}
-Today star: ${ctx.todayStar || 'none yet'} | ELO leader: ${ctx.eloLeader} (${ctx.eloLeaderRating}) | Total: ${ctx.totalMatches} matches
-${ctx.biggestUpsetWinners ? `Biggest upset: ${ctx.biggestUpsetWinners.join(' & ')} won ${ctx.biggestUpsetScore}` : ''}
-${ctx.king ? `King of the Court 👑: ${ctx.king} (held ${ctx.kingWeekends} weekend${ctx.kingWeekends === 1 ? '' : 's'})` : ''}
-${ctx.milestones.length ? `Approaching milestones: ${ctx.milestones.join('; ')}` : ''}
-${ctx.rankMovers.length ? `Latest rank moves: ${ctx.rankMovers.join('; ')}` : ''}
-
-ENGLISH RULES (messages 1-2):
-- Max 12 words each
-- Motivational and personal — mention specific player names based on their performance
-- Message 1: celebrate today's best performer or a notable achievement with their name
-- Message 2: motivate someone who is still climbing — encourage them by name, never negative
-- Always uplifting — "X is finding their rhythm!", "Watch out for Y!", "Z's time is coming!"
-- Use emojis 🎾 😄 🔥 💪 👑 🚀 ⭐
-- Include 🏆 next to today's star's name
-- When exciting, reference the King of the Court crown, an approaching milestone, or a big rank climb
-
-HARYANVI HINDI RULES (message 3 — must be in Devanagari script):
-- Warm, celebratory, motivational — NEVER negative or demotivating
-- Can include a player's name if they played well today — celebrate them warmly
-- Use Haryanvi words: कति, धमाल, घैंत, जोड़ी, दबदबा, कसुट्टा, हिम्मत, धाकड़, माहौल, स्वैग, असली, पावर
-- Vary endings each time: "कति घैंत!", "वाह भाई वाह!", "धाकड़ खेल!", "कमाल कर दिया!", "असली Haryana power!"
-- Choose and adapt based on context:
-  If someone played great: "आज [NAME] ने court पे कति धमाल मचा दिया — कति घैंत! 🏆"
-  If great partnership: "जोड़ी ने match में पूरी Haryanvi छाप छोड़ दी — कसुट्टा खेल!"
-  If good session: "आज court पे असली Haryana power देखने को मिली — वाह भाई वाह!"
-  If comeback: "Match tight था, पर अपनी जोड़ी ने हिम्मत ना छोड़ी — धाकड़ खेल!"
-  If dominant win: "शुरू से end तक team का दबदबा बना रहा — कमाल कर दिया!"
-  If everyone played: "Court पे आये, खेले, और जीत ले गये — असली Haryana power!"
-  If motivating: "आज का game full कसुट्टा था — अगली बार और धमाल होगा!"
-  General energy: "Team ने patience रखा और result अपने नाम करा — घैंत खेल!"
-- Max 15 words. Always ends with a positive exclamation.
-
-Respond ONLY with JSON array of exactly 3 strings, no explanation, no markdown:
-["english msg 1", "english msg 2", "देवनागरी हरियाणवी msg 3"]`;
-
-  try {
-    const raw = await callClaude('ticker', prompt);
-    console.log('Ticker raw response:', raw); // debug
-    if (!raw) { hideTickerWrap(); return; }
-
-    // Strip any markdown fences and parse
-    const cleaned = raw.replace(/```json|```/g, '').trim();
-    let messages;
-    try {
-      messages = JSON.parse(cleaned);
-    } catch(parseErr) {
-      // If JSON parse fails, try extracting quoted strings
-      const extracted = cleaned.match(/"([^"]+)"/g);
-      messages = extracted ? extracted.map(s => s.replace(/"/g, '')) : null;
-    }
-
-    if (!Array.isArray(messages) || messages.length === 0) {
-      hideTickerWrap();
-      return;
-    }
-
-    tickerCache = { messages, date: today, filter: currentFilter };
-    renderTickerMessages(messages);
-
-  } catch(e) {
-    console.warn('Ticker generation failed:', e.message);
-    renderTickerMessages([`⚠️ Ticker error: ${e.message} — check console`]);
-  }
-}
-
-function renderTickerMessages(messages) {
-  const wrap = document.getElementById('ai-ticker-wrap');
-  const ticker = document.getElementById('ai-ticker');
-  if (!wrap || !ticker) return;
-
-  // Build scrolling content — messages separated by 🎾
-  ticker.innerHTML = messages.map((msg, i) =>
-    `<span>${escapeHtml(msg)}</span>${i < messages.length - 1 ? '<span class="ticker-sep">🎾</span>' : ''}`
-  ).join('');
-
-  // Restart animation by re-adding the element
-  ticker.style.animation = 'none';
-  ticker.offsetHeight; // force reflow
-  ticker.style.animation = '';
-
-  wrap.classList.remove('hidden');
-}
-
-function showTickerLoading() {
-  const wrap = document.getElementById('ai-ticker-wrap');
-  const ticker = document.getElementById('ai-ticker');
-  if (!wrap || !ticker) return;
-  ticker.innerHTML = '<span style="color:rgba(255,255,255,0.75);font-style:italic">🎾 Generating match commentary…</span>';
-  wrap.classList.remove('hidden');
-}
-
-function hideTickerWrap() {
-  const wrap = document.getElementById('ai-ticker-wrap');
-  if (wrap) wrap.classList.add('hidden');
-}
-
 function renderAll() {
   renderFilter();
   renderPowerRankings();
@@ -3188,10 +2953,6 @@ window.retryVoice = retryVoice;
 window.shareVoteToWhatsApp = shareVoteToWhatsApp;
 setupPhotoTab();
 document.getElementById('save-match')?.addEventListener('click', saveMatch);
-document.getElementById('ticker-refresh')?.addEventListener('click', () => {
-  tickerGenerated = false;
-  generateTicker(true);
-});
 document.getElementById('save-players')?.addEventListener('click', savePlayers);
 document.getElementById('reset-all')?.addEventListener('click', resetAll);
 document.getElementById('export-csv')?.addEventListener('click', exportCsv);
@@ -3199,13 +2960,10 @@ document.getElementById('reshuffle')?.addEventListener('click', renderRotation);
 document.getElementById('save-location')?.addEventListener('click', saveLocation);
 document.getElementById('filter-weekend')?.addEventListener('change', (e) => {
   currentFilter = e.target.value;
-  tickerCache = { messages: [], date: '', filter: '' };
-  tickerGenerated = false;
   renderPowerRankings();
   renderSeasonBanner();
   renderSummary();
   renderChampion();
   renderKingBadge();
   renderCharts();
-  setTimeout(() => generateTicker(), 100);
 });

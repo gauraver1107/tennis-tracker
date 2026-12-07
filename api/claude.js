@@ -5,9 +5,11 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 const client = new Anthropic(); // reads ANTHROPIC_API_KEY
-// claude-sonnet-4-5 was retired on 2026-11-30; every request to it fails.
-const MODEL = 'claude-sonnet-5-5';
-const TASKS = { parse: 500, ticker: 300 }; // task -> max_tokens (short JSON replies)
+// Only voice-match parsing uses AI: a short JSON extraction, so the low-cost Haiku
+// model is enough. (claude-sonnet-4-5 was retired on 2026-11-30.)
+const MODEL = 'claude-haiku-5-5';
+// task -> max_tokens; leaves room for brief thinking before the short JSON reply
+const TASKS = { parse: 1024 };
 const MAX_PROMPT_CHARS = 8000;
 
 export default async function handler(req, res) {
@@ -18,15 +20,10 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Invalid prompt' });
   }
   try {
-    const msg = await client.beta.messages.create({
+    const msg = await client.messages.create({
       model: MODEL,
       max_tokens: TASKS[task],
-      // Short structured replies: no extended thinking, low effort — fast and cheap.
-      thinking: { type: 'between_tools' },
-      output_config: { effort: 'low' },
-      // If Sonnet 5.5 declines, the API retries on a fallback model server-side.
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
+      output_config: { effort: 'low' }, // simple extraction: think little, answer fast
       messages: [{ role: 'user', content: prompt }]
     });
     if (msg.stop_reason === 'refusal') {
