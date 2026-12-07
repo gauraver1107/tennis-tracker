@@ -5,8 +5,9 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 const client = new Anthropic(); // reads ANTHROPIC_API_KEY
-const MODEL = 'claude-sonnet-4-5';
-const TASKS = { parse: 400, ticker: 200 }; // task -> max_tokens
+// claude-sonnet-4-5 was retired on 2026-11-30; every request to it fails.
+const MODEL = 'claude-sonnet-5-5';
+const TASKS = { parse: 500, ticker: 300 }; // task -> max_tokens (short JSON replies)
 const MAX_PROMPT_CHARS = 8000;
 
 export default async function handler(req, res) {
@@ -17,11 +18,20 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Invalid prompt' });
   }
   try {
-    const msg = await client.messages.create({
+    const msg = await client.beta.messages.create({
       model: MODEL,
       max_tokens: TASKS[task],
+      // Short structured replies: no extended thinking, low effort — fast and cheap.
+      thinking: { type: 'between_tools' },
+      output_config: { effort: 'low' },
+      // If Sonnet 5.5 declines, the API retries on a fallback model server-side.
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
       messages: [{ role: 'user', content: prompt }]
     });
+    if (msg.stop_reason === 'refusal') {
+      return res.status(502).json({ error: 'AI declined this request — try rephrasing' });
+    }
     const text = msg.content.find(b => b.type === 'text')?.text || '';
     return res.status(200).json({ text });
   } catch (e) {
